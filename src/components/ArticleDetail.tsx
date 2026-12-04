@@ -357,12 +357,6 @@ ${clone.outerHTML}
           <span className="bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 text-xs font-bold uppercase px-2.5 py-1 rounded-md">
             {article.category}
           </span>
-          {article.isDeepAnalysis && (
-            <span className="bg-indigo-600/90 text-white text-xs font-semibold px-2.5 py-1 rounded-md flex items-center gap-1">
-              <Sparkles className="w-3 h-3" />
-              <span>Phân tích Chuyên sâu</span>
-            </span>
-          )}
           {article.tags.map((tag, idx) => (
             <span key={idx} className={`text-xs px-2 py-0.5 rounded ${theme.tag}`}>
               #{tag}

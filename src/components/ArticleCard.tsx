@@ -4,7 +4,6 @@ import {
   ThumbsUp, 
   Bookmark, 
   BookmarkCheck, 
-  Sparkles, 
   TrendingUp, 
   ArrowUpRight,
   Play
@@ -126,12 +125,6 @@ export const ArticleCard: React.FC<ArticleCardProps> = ({
           <span className="bg-blue-600/90 text-white text-[10px] font-bold uppercase px-2.5 py-1 rounded-lg backdrop-blur-md shadow-sm">
             {article.category}
           </span>
-          {article.isDeepAnalysis && (
-            <span className="bg-indigo-600/90 text-white text-[10px] font-semibold px-2.5 py-1 rounded-lg backdrop-blur-md flex items-center gap-1 shadow-sm">
-              <Sparkles className="w-3 h-3" />
-              <span>Phân tích sâu</span>
-            </span>
-          )}
           {article.isTrending && (
             <span className="bg-rose-600/90 text-white text-[10px] font-semibold px-2.5 py-1 rounded-lg backdrop-blur-md flex items-center gap-1 shadow-sm">
               <TrendingUp className="w-3 h-3" />

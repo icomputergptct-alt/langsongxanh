@@ -799,7 +799,13 @@ export default function App() {
         .slice(0, 8)
     : [];
 
-  const featuredArticle = articles.find((a) => a.isDeepAnalysis) || articles[0];
+  // The big home-page hero card: the newest article ticked "Tin tức hiển thị trang chủ"
+  // in the editor (stored in the is_deep_analysis flag), else the first article.
+  const featuredArticle =
+    articles
+      .filter((a) => a.isDeepAnalysis)
+      .sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime())[0] ||
+    articles[0];
 
   // Home page "Tin tức công nghệ mới" card: the 3 newest articles in the
   // tech-news category, falling back to the 3 newest articles overall so the
@@ -968,7 +974,7 @@ export default function App() {
                         <div className="relative z-10 flex flex-col justify-end">
                           <div className="flex flex-wrap items-center gap-2 mb-3">
                             <span className="bg-blue-600 text-white text-[10px] font-bold px-2.5 py-1 rounded-lg uppercase tracking-wider shadow-sm">
-                              Phân tích chuyên sâu
+                              Tin nổi bật
                             </span>
                             <span className="bg-slate-900/80 text-blue-400 border border-slate-700/80 text-[10px] font-semibold px-2 py-0.5 rounded-lg backdrop-blur-md">
                               {featuredArticle.category}
