@@ -22,7 +22,7 @@ import { Article } from '../types';
 import { CommentSection } from './CommentSection';
 import { VideoEmbed } from './VideoEmbed';
 import { ArticleReader } from './ArticleReader';
-import { isSummaryRepeatedInBody } from '../utils/readerSegments';
+import { isSummaryRepeatedInBody, splitArticleParagraphs } from '../utils/readerSegments';
 import { resolveVideoSource } from '../utils/videoEmbed';
 
 // "AI Long Hoà Số Assistant" summary box — temporarily hidden; set back to true to show it again.
@@ -516,7 +516,7 @@ ${clone.outerHTML}
 
         {/* Article Body Content (Markdown-like rendering) */}
         <div className={`space-y-6 ${fontClasses[fontSize]}`}>
-          {article.content.split('\n\n').map((paragraph, index) => {
+          {splitArticleParagraphs(article.content).map((paragraph, index) => {
             // Image on its own paragraph: ![alt](https://...)
             const image = paragraph.trim().match(/^!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)$/);
             if (image) {

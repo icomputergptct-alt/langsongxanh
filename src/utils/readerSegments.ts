@@ -72,6 +72,34 @@ const normalizeForCompare = (text: string) =>
     .toLowerCase()
     .trim();
 
+const IMAGE_LINE = /^\s*!\[[^\]]*\]\([^)\s]+\)\s*$/;
+
+/**
+ * Splits article content into paragraphs on blank lines. An image line written right
+ * against text (only a single line break between them) becomes its own paragraph, so it
+ * renders as an image instead of showing the raw ![](url) markup.
+ */
+export const splitArticleParagraphs = (content: string): string[] =>
+  (content || '').split('\n\n').flatMap((paragraph) => {
+    if (paragraph.trimStart().startsWith('```')) return [paragraph];
+    const lines = paragraph.split('\n');
+    if (lines.length < 2 || !lines.some((line) => IMAGE_LINE.test(line))) return [paragraph];
+    const out: string[] = [];
+    let buffer: string[] = [];
+    const flush = () => {
+      if (buffer.some((line) => line.trim())) out.push(buffer.join('\n'));
+      buffer = [];
+    };
+    for (const line of lines) {
+      if (IMAGE_LINE.test(line)) {
+        flush();
+        out.push(line.trim());
+      } else buffer.push(line);
+    }
+    flush();
+    return out;
+  });
+
 /**
  * Many posts paste their summary in again as a body paragraph (usually the first),
  * so showing the summary box too would print — and read aloud — the same text twice.
@@ -79,8 +107,7 @@ const normalizeForCompare = (text: string) =>
 export const isSummaryRepeatedInBody = (article: ReadableArticle): boolean => {
   const summary = normalizeForCompare(article.summary || '');
   if (summary.length < 20) return false;
-  return (article.content || '')
-    .split('\n\n')
+  return splitArticleParagraphs(article.content)
     .some((paragraph) => normalizeForCompare(paragraph).startsWith(summary));
 };
 
@@ -90,7 +117,7 @@ export const buildReaderSegments = (article: ReadableArticle, maxLength: number)
     { block: 'title', text: article.title || '' },
   ];
   if (!isSummaryRepeatedInBody(article)) blocks.push({ block: 'summary', text: article.summary || '' });
-  (article.content || '').split('\n\n').forEach((paragraph, index) => {
+  splitArticleParagraphs(article.content).forEach((paragraph, index) => {
     const trimmed = paragraph.trim();
     if (!trimmed || trimmed.startsWith('```') || /^!\[[^\]]*\]\([^)]*\)$/.test(trimmed)) return;
     let text = trimmed;
