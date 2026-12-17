@@ -1,76 +1,48 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Video, PlusCircle, LogIn, Copy, Check, ExternalLink, PhoneOff, AlertCircle, Info, Lock } from 'lucide-react';
 import { Meeting } from '../types';
 import { storageService } from '../services/storageService';
 import { useAuth } from '../contexts/AuthContext';
 
-// Video calls run on Jitsi Meet. The public meet.jit.si cuts embedded calls off after
-// 5 minutes, so on it calls open in a new tab instead; a self-hosted server set via
-// VITE_JITSI_DOMAIN is embedded in the page.
-const JITSI_DOMAIN = (import.meta.env.VITE_JITSI_DOMAIN as string | undefined) || 'meet.jit.si';
-const EMBED_CALLS = JITSI_DOMAIN !== 'meet.jit.si';
-const DISPLAY_NAME_KEY = 'meeting-display-name';
+// Video calls run on Google Meet in their own tab: Meet can't be embedded, and only
+// a signed-in Google user can create a call, so the host makes one at meet.google.com
+// and posts its link here. The meetings table then lists it as a room whose id is the
+// Meet code, so the lobby, the header badge and /phong-hop/{code} invite links work.
+const MEET_NEW_URL = 'https://meet.google.com/new';
+const MEET_CODE_RE = /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/;
 
-// Jitsi reads config overrides from the URL fragment, values JSON-encoded. With no
-// name given, Jitsi's own pre-join screen asks for one.
-function jitsiRoomUrl(room: string, displayName: string): string {
-  const params = ['config.startWithAudioMuted=true', 'config.startWithVideoMuted=true'];
-  if (displayName.trim()) {
-    params.unshift(`userInfo.displayName=${encodeURIComponent(JSON.stringify(displayName.trim()))}`);
+function meetUrl(code: string): string {
+  return `https://meet.google.com/${code}`;
+}
+
+// Rooms created before the switch to Google Meet have Jitsi names as ids.
+export function isMeetCode(id: string): boolean {
+  return MEET_CODE_RE.test(id);
+}
+
+// Reads a Meet code from a Meet link (meet.google.com/abc-defg-hij) or a bare code,
+// with or without dashes.
+function parseMeetCode(input: string): string | null {
+  let value = input.trim();
+  if (!value) return null;
+  try {
+    const url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
+    if (/(^|\.)meet\.google\.com$/i.test(url.hostname)) {
+      value = url.pathname.replace(/\/+$/, '').split('/').pop() || '';
+    }
+  } catch {
+    // not a URL — treat as a code
   }
-  return `https://${JITSI_DOMAIN}/${encodeURIComponent(room)}#${params.join('&')}`;
+  const letters = value.toLowerCase().replace(/[^a-z]/g, '');
+  if (letters.length !== 10) return null;
+  const code = `${letters.slice(0, 3)}-${letters.slice(3, 7)}-${letters.slice(7)}`;
+  return MEET_CODE_RE.test(code) ? code : null;
 }
 
-declare global {
-  interface Window {
-    JitsiMeetExternalAPI?: new (domain: string, options: Record<string, unknown>) => {
-      addListener: (event: string, handler: () => void) => void;
-      dispose: () => void;
-    };
-  }
-}
-
-let jitsiScriptPromise: Promise<void> | null = null;
-function loadJitsiScript(): Promise<void> {
-  if (window.JitsiMeetExternalAPI) return Promise.resolve();
-  if (!jitsiScriptPromise) {
-    jitsiScriptPromise = new Promise((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = `https://${JITSI_DOMAIN}/external_api.js`;
-      script.async = true;
-      script.onload = () => resolve();
-      script.onerror = () => {
-        jitsiScriptPromise = null;
-        script.remove();
-        reject(new Error('Không tải được Jitsi'));
-      };
-      document.head.appendChild(script);
-    });
-  }
-  return jitsiScriptPromise;
-}
-
-function slugify(text: string): string {
-  return text
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
-    .replace(/đ/gi, 'd')
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40);
-}
-
-// Random suffix keeps rooms on a shared Jitsi server from colliding with strangers' rooms.
-function createRoomId(name: string): string {
-  const suffix = Math.random().toString(36).slice(2, 8);
-  const base = slugify(name);
-  return `longhoaso-${base ? `${base}-` : ''}${suffix}`;
-}
-
-// Accepts a bare room code, a /phong-hop/{room} link from this site, or a Jitsi link.
+// Accepts a bare room code, a /phong-hop/{room} link from this site, or a Google Meet link.
 export function parseRoomInput(input: string): string | null {
+  const meetCode = parseMeetCode(input);
+  if (meetCode) return meetCode;
   let value = input.trim();
   if (!value) return null;
   try {
@@ -81,14 +53,6 @@ export function parseRoomInput(input: string): string | null {
   }
   const room = decodeURIComponent(value).replace(/[^a-zA-Z0-9_-]/g, '');
   return room ? room.slice(0, 64) : null;
-}
-
-function readSavedName(): string {
-  try {
-    return localStorage.getItem(DISPLAY_NAME_KEY) || '';
-  } catch {
-    return '';
-  }
 }
 
 // Google sign-in always returns to the site root; App reads this key to bring the
@@ -143,6 +107,10 @@ function formatStartedAt(iso: string): string {
   return new Date(iso).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
 }
 
+function openInNewTab(url: string) {
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
 interface MeetingRoomProps {
   room: string | null;
   onRoomChange: (room: string | null) => void;
@@ -153,13 +121,12 @@ interface MeetingRoomProps {
 
 export const MeetingRoom: React.FC<MeetingRoomProps> = ({ room, onRoomChange, onRequireAuth, onMeetingsChanged }) => {
   const { user, profile, signInWithGoogle } = useAuth();
-  const defaultDisplayName = profile?.fullName || user?.user_metadata?.full_name || user?.email || '';
-  const [displayName, setDisplayName] = useState(() => readSavedName());
+  const hostName = profile?.fullName || user?.user_metadata?.full_name || user?.email || '';
   const [newRoomName, setNewRoomName] = useState('');
+  const [newMeetLink, setNewMeetLink] = useState('');
   const [joinInput, setJoinInput] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [activeMeetings, setActiveMeetings] = useState<Meeting[]>([]);
   // The signed-in user's own not-yet-ended rooms, live or not, so they can always
@@ -168,11 +135,6 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({ room, onRoomChange, on
   const [lobbyRefreshKey, setLobbyRefreshKey] = useState(0);
   // undefined = still checking, null = room doesn't exist or has ended
   const [currentMeeting, setCurrentMeeting] = useState<Meeting | null | undefined>(undefined);
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!displayName && defaultDisplayName) setDisplayName(defaultDisplayName);
-  }, [defaultDisplayName]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Lobby: list meetings in progress, refreshed while the page stays open.
   useEffect(() => {
@@ -185,7 +147,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({ room, onRoomChange, on
       ])
         .then(([active, mine]) => {
           if (cancelled) return;
-          setActiveMeetings(user ? active.filter((m) => m.createdBy !== user.id) : active);
+          setActiveMeetings(active.filter((m) => isMeetCode(m.id) && (!user || m.createdBy !== user.id)));
           setMyMeetings(mine);
         })
         .catch((err) => console.error('Không tải được danh sách cuộc họp:', err));
@@ -200,6 +162,10 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({ room, onRoomChange, on
   // In a room: confirm it exists, then heartbeat so it shows as live while this page is open.
   useEffect(() => {
     if (!room) return;
+    if (!isMeetCode(room)) {
+      setCurrentMeeting(null);
+      return;
+    }
     let cancelled = false;
     setCurrentMeeting(undefined);
     storageService
@@ -222,51 +188,6 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({ room, onRoomChange, on
     };
   }, [room]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const rememberName = () => {
-    try {
-      localStorage.setItem(DISPLAY_NAME_KEY, displayName.trim());
-    } catch {
-      // storage unavailable (private mode) — the name just won't be remembered
-    }
-  };
-
-  // Mount the Jitsi call while a room is open; dispose it when leaving or switching rooms.
-  const canEmbed = EMBED_CALLS && !!room && !!currentMeeting;
-  useEffect(() => {
-    if (!room || !canEmbed) return;
-    let api: { dispose: () => void } | null = null;
-    let cancelled = false;
-    setLoadError(null);
-
-    loadJitsiScript()
-      .then(() => {
-        if (cancelled || !containerRef.current || !window.JitsiMeetExternalAPI) return;
-        const instance = new window.JitsiMeetExternalAPI(JITSI_DOMAIN, {
-          roomName: room,
-          parentNode: containerRef.current,
-          width: '100%',
-          height: '100%',
-          lang: 'vi',
-          userInfo: displayName.trim() ? { displayName: displayName.trim() } : {},
-          configOverwrite: {
-            prejoinPageEnabled: true,
-            startWithAudioMuted: true,
-            startWithVideoMuted: true,
-          },
-        });
-        instance.addListener('readyToClose', () => onRoomChange(null));
-        api = instance;
-      })
-      .catch(() => {
-        if (!cancelled) setLoadError('Không tải được dịch vụ họp video. Vui lòng kiểm tra mạng và thử lại.');
-      });
-
-    return () => {
-      cancelled = true;
-      api?.dispose();
-    };
-  }, [room, canEmbed]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const handleGoogleLogin = async () => {
     try {
       sessionStorage.setItem(POST_LOGIN_PATH_KEY, window.location.pathname);
@@ -277,26 +198,32 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({ room, onRoomChange, on
     if (error) setFormError(`Không đăng nhập được bằng Google: ${error}`);
   };
 
-  // The call tab is opened blank right inside the click (so it isn't blocked as a popup)
-  // and pointed at the room once the database step succeeds.
-  const enterRoom = async (target: string, prepare: () => Promise<string | null>) => {
+  // The Meet tab is opened blank right inside the click (so it isn't blocked as a popup)
+  // and pointed at the call once the room is confirmed.
+  const joinRoom = async (code: string, allowUnlisted = false) => {
     setFormError(null);
     setIsBusy(true);
-    rememberName();
-    const callTab = EMBED_CALLS ? null : window.open('', '_blank');
+    const callTab = window.open('', '_blank');
     try {
-      const error = await prepare();
-      if (error) {
+      const listed = await storageService.touchMeeting(code);
+      if (!listed && !allowUnlisted) {
         callTab?.close();
-        setFormError(error);
+        setFormError('Phòng họp không tồn tại hoặc đã kết thúc. Vui lòng kiểm tra lại mã phòng.');
         return;
       }
       if (callTab) {
         callTab.opener = null;
-        callTab.location.href = jitsiRoomUrl(target, displayName);
+        callTab.location.href = meetUrl(code);
+      } else if (!listed) {
+        // Popup blocked and there's no room page with its own "Vào Google Meet" button.
+        window.location.href = meetUrl(code);
       }
-      onMeetingsChanged();
-      onRoomChange(target);
+      setJoinInput('');
+      // A Meet link nobody posted here still opens, it just has no room page.
+      if (listed) {
+        onMeetingsChanged();
+        onRoomChange(code);
+      }
     } catch (err) {
       console.error('Không vào được phòng họp:', err);
       callTab?.close();
@@ -306,38 +233,46 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({ room, onRoomChange, on
     }
   };
 
-  const handleCreate = (e: React.FormEvent) => {
+  const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
-    const id = createRoomId(newRoomName);
-    const title = newRoomName.trim();
-    enterRoom(id, async () => {
-      await storageService.createMeeting(id, title, displayName.trim() || defaultDisplayName);
+    const code = parseMeetCode(newMeetLink);
+    if (!code) {
+      setFormError('Link Google Meet chưa đúng. Link có dạng https://meet.google.com/abc-defg-hij.');
+      return;
+    }
+    setFormError(null);
+    setIsBusy(true);
+    try {
+      await storageService.createMeeting(code, newRoomName.trim(), hostName);
       setNewRoomName('');
-      return null;
-    });
+      setNewMeetLink('');
+      onMeetingsChanged();
+      onRoomChange(code);
+    } catch (err) {
+      if (err instanceof Error && err.message === 'MEETING_TAKEN') {
+        setFormError('Link Google Meet này đã được người khác đăng lên trang.');
+      } else {
+        console.error('Không đăng được phòng họp:', err);
+        setFormError('Không kết nối được tới máy chủ. Vui lòng thử lại.');
+      }
+    } finally {
+      setIsBusy(false);
+    }
   };
-
-  const joinRoom = (id: string) =>
-    enterRoom(id, async () => {
-      const ok = await storageService.touchMeeting(id);
-      if (!ok) return 'Phòng họp không tồn tại hoặc đã kết thúc. Vui lòng kiểm tra lại mã phòng.';
-      setJoinInput('');
-      return null;
-    });
 
   const handleJoin = (e: React.FormEvent) => {
     e.preventDefault();
     const parsed = parseRoomInput(joinInput);
-    if (!parsed) {
-      setFormError('Vui lòng nhập mã phòng hoặc đường link phòng họp hợp lệ.');
+    if (!parsed || !isMeetCode(parsed)) {
+      setFormError('Vui lòng nhập link Google Meet, mã Meet (abc-defg-hij) hoặc link phòng họp của trang.');
       return;
     }
-    joinRoom(parsed);
+    joinRoom(parsed, true);
   };
 
   const handleEndMeeting = async (id: string) => {
-    if (!window.confirm('Kết thúc cuộc họp này? Mọi người sẽ không vào lại được bằng link mời nữa.')) return;
+    if (!window.confirm('Gỡ cuộc họp này khỏi trang? Link mời trên trang sẽ không dùng được nữa.')) return;
     try {
       await storageService.endMeeting(id);
       onMeetingsChanged();
@@ -364,7 +299,7 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({ room, onRoomChange, on
         Phòng Họp Online
       </h1>
       <p className="text-sm text-slate-400 mt-1">
-        Họp video, gọi thoại và chia sẻ màn hình ngay trên trình duyệt — không cần cài phần mềm.
+        Họp video, gọi thoại và chia sẻ màn hình bằng Google Meet — không cần cài phần mềm trên máy tính.
       </p>
     </div>
   );
@@ -414,17 +349,6 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({ room, onRoomChange, on
               {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
               <span>{copied ? 'Đã sao chép link' : 'Sao chép link mời'}</span>
             </button>
-            {EMBED_CALLS && (
-              <a
-                href={jitsiRoomUrl(room, displayName)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold px-3 py-2 rounded-xl transition-colors"
-              >
-                <ExternalLink className="w-4 h-4" />
-                <span>Mở trong tab mới</span>
-              </a>
-            )}
             <button
               type="button"
               onClick={() => onRoomChange(null)}
@@ -448,56 +372,44 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({ room, onRoomChange, on
         {formError && <p className="text-xs text-rose-300">{formError}</p>}
         {IN_APP_BROWSER && <InAppBrowserWarning />}
 
-        {!EMBED_CALLS ? (
-          <div className="glass-panel p-6 sm:p-10 flex flex-col items-center text-center gap-4">
-            <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-blue-600 to-emerald-500 flex items-center justify-center text-white shadow-lg shadow-blue-600/20">
-              <Video className="w-7 h-7" />
-            </div>
-            <div>
-              <h2 className="text-lg font-bold text-slate-100">Cuộc họp mở ở tab mới</h2>
-              <p className="text-sm text-slate-400 mt-1 max-w-md">
-                Cuộc họp chạy trên meet.jit.si ở một tab riêng, không giới hạn thời gian. Nếu tab chưa tự mở hoặc bạn lỡ
-                đóng, bấm nút bên dưới để vào lại. Giữ trang này mở để mọi người thấy cuộc họp đang diễn ra.
-              </p>
-            </div>
-            <a
-              href={jitsiRoomUrl(room, displayName)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center gap-2 bg-gradient-to-r from-blue-600 to-emerald-600 hover:from-blue-500 hover:to-emerald-500 text-white text-sm font-bold px-6 py-3 rounded-xl shadow-lg shadow-blue-600/20 transition-all"
-            >
-              <ExternalLink className="w-4 h-4" />
-              <span>Vào cuộc họp</span>
-            </a>
+        <div className="glass-panel p-6 sm:p-10 flex flex-col items-center text-center gap-4">
+          <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-blue-600 to-emerald-500 flex items-center justify-center text-white shadow-lg shadow-blue-600/20">
+            <Video className="w-7 h-7" />
+          </div>
+          <div>
+            <h2 className="text-lg font-bold text-slate-100">Cuộc họp diễn ra trên Google Meet</h2>
+            <p className="text-sm text-slate-400 mt-1 max-w-md">
+              Cuộc họp mở ở một tab riêng. Nếu tab chưa tự mở hoặc bạn lỡ đóng, bấm nút bên dưới để vào lại. Giữ trang
+              này mở để mọi người thấy cuộc họp đang diễn ra.
+            </p>
+          </div>
+          <a
+            href={meetUrl(room)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center gap-2 bg-gradient-to-r from-blue-600 to-emerald-600 hover:from-blue-500 hover:to-emerald-500 text-white text-sm font-bold px-6 py-3 rounded-xl shadow-lg shadow-blue-600/20 transition-all"
+          >
+            <ExternalLink className="w-4 h-4" />
+            <span>Vào Google Meet</span>
+          </a>
+          <p className="text-xs text-slate-500">Mã Meet: {room}</p>
+          <div className="flex items-start gap-2 text-xs text-slate-400 bg-slate-900/60 border border-slate-800 rounded-xl p-3 max-w-md text-left">
+            <Info className="w-4 h-4 shrink-0 mt-0.5 text-blue-400" />
+            <span>
+              Nên đăng nhập tài khoản Google trước khi vào. Người không đăng nhập hoặc ngoài tổ chức của chủ phòng sẽ
+              bấm <b>"Yêu cầu tham gia"</b> và chờ chủ phòng duyệt.
+            </span>
+          </div>
+          {IS_MOBILE && (
             <div className="flex items-start gap-2 text-xs text-slate-400 bg-slate-900/60 border border-slate-800 rounded-xl p-3 max-w-md text-left">
               <Info className="w-4 h-4 shrink-0 mt-0.5 text-blue-400" />
               <span>
-                Người vào phòng đầu tiên có thể được meet.jit.si yêu cầu đăng nhập (Google, GitHub...) để làm chủ phòng;
-                những người vào sau chỉ cần chờ chủ phòng.
+                Trên điện thoại, Google Meet sẽ mở bằng ứng dụng <b>Google Meet</b> (hoặc Gmail) nếu đã cài; chưa có thì
+                cài từ CH Play / App Store. Chọn <b>Cho phép</b> khi được hỏi quyền camera và micro.
               </span>
             </div>
-            {IS_MOBILE && (
-              <div className="flex items-start gap-2 text-xs text-slate-400 bg-slate-900/60 border border-slate-800 rounded-xl p-3 max-w-md text-left">
-                <Info className="w-4 h-4 shrink-0 mt-0.5 text-blue-400" />
-                <span>
-                  Trên điện thoại: nếu meet.jit.si gợi ý tải ứng dụng, chọn tham gia bằng trình duyệt hoặc cài ứng dụng
-                  Jitsi Meet. Camera tắt sẵn khi vào phòng — bấm biểu tượng camera để bật, và chọn <b>Cho phép</b> khi
-                  được hỏi quyền. Nếu lỡ chặn, vào cài đặt trang web của trình duyệt để cấp lại quyền camera.
-                </span>
-              </div>
-            )}
-          </div>
-        ) : loadError ? (
-          <div className="flex items-center gap-2 text-sm text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl p-4">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{loadError}</span>
-          </div>
-        ) : (
-          <div
-            ref={containerRef}
-            className="w-full h-[70vh] min-h-[420px] rounded-2xl overflow-hidden border border-slate-800 bg-slate-950"
-          />
-        )}
+          )}
+        </div>
       </div>
     );
   }
@@ -516,27 +428,31 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({ room, onRoomChange, on
           <ul className="divide-y divide-slate-800">
             {myMeetings.map((m) => {
               const isLive = Date.now() - new Date(m.lastActiveAt).getTime() < storageService.MEETING_ACTIVE_WINDOW_MS;
+              const legacy = !isMeetCode(m.id);
               return (
                 <li key={m.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-slate-100 truncate flex items-center gap-2">
-                      {isLive && <span className="inline-flex rounded-full h-2 w-2 bg-rose-500 shrink-0" />}
+                      {isLive && !legacy && <span className="inline-flex rounded-full h-2 w-2 bg-rose-500 shrink-0" />}
                       <span className="truncate">{m.title || m.id}</span>
                     </p>
                     <p className="text-xs text-slate-400 truncate">
-                      {isLive ? 'Đang diễn ra' : 'Không có ai trong phòng'} · Tạo lúc {formatStartedAt(m.createdAt)}
+                      {legacy ? 'Phòng cũ (trước khi chuyển sang Google Meet)' : isLive ? 'Đang diễn ra' : 'Không có ai trong phòng'} · Tạo lúc{' '}
+                      {formatStartedAt(m.createdAt)}
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => joinRoom(m.id)}
-                      disabled={isBusy}
-                      className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold px-3 py-2 rounded-xl transition-colors"
-                    >
-                      <LogIn className="w-4 h-4" />
-                      <span>Vào lại</span>
-                    </button>
+                    {!legacy && (
+                      <button
+                        type="button"
+                        onClick={() => joinRoom(m.id)}
+                        disabled={isBusy}
+                        className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold px-3 py-2 rounded-xl transition-colors"
+                      >
+                        <LogIn className="w-4 h-4" />
+                        <span>Vào lại</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleEndMeeting(m.id)}
@@ -586,18 +502,6 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({ room, onRoomChange, on
         </div>
       )}
 
-      <div className="glass-panel p-5 sm:p-6">
-        <label className="block text-xs font-medium text-slate-400 mb-1">Tên hiển thị của bạn trong cuộc họp</label>
-        <input
-          type="text"
-          value={displayName}
-          onChange={(e) => setDisplayName(e.target.value)}
-          maxLength={60}
-          placeholder="Ví dụ: Cô Lan - Tổ Toán"
-          className="w-full sm:max-w-sm bg-slate-950 border border-slate-800 focus:border-blue-500 rounded-xl px-3 py-2 text-sm text-slate-200 placeholder-slate-500 focus:outline-none"
-        />
-      </div>
-
       {formError && (
         <div className="flex items-center gap-2 text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl p-3">
           <AlertCircle className="w-4 h-4 shrink-0" />
@@ -612,14 +516,36 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({ room, onRoomChange, on
               <PlusCircle className="w-5 h-5 text-emerald-400" />
               <span>Tạo phòng họp mới</span>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1">Tên phòng (không bắt buộc)</label>
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-slate-400">Bước 1: Tạo cuộc họp trên Google Meet</p>
+              <button
+                type="button"
+                onClick={() => openInNewTab(MEET_NEW_URL)}
+                className="w-full flex items-center justify-center gap-2 bg-white hover:bg-slate-100 text-slate-800 text-sm font-bold px-4 py-2.5 rounded-xl shadow-lg transition-colors"
+              >
+                <GoogleIcon />
+                <span>Mở Google Meet để tạo cuộc họp</span>
+              </button>
+              <p className="text-xs text-slate-500">
+                Google Meet mở ở tab mới và tạo sẵn cuộc họp. Sao chép link trên thanh địa chỉ (dạng
+                meet.google.com/abc-defg-hij) rồi quay lại đây.
+              </p>
+            </div>
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-slate-400">Bước 2: Đăng cuộc họp lên trang</p>
+              <input
+                type="text"
+                value={newMeetLink}
+                onChange={(e) => setNewMeetLink(e.target.value)}
+                placeholder="Dán link Google Meet: https://meet.google.com/..."
+                className="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-xl px-3 py-2 text-sm text-slate-200 placeholder-slate-500 focus:outline-none"
+              />
               <input
                 type="text"
                 value={newRoomName}
                 onChange={(e) => setNewRoomName(e.target.value)}
                 maxLength={60}
-                placeholder="Ví dụ: Họp tổ chuyên môn tháng 11"
+                placeholder="Tên phòng (không bắt buộc), ví dụ: Họp tổ chuyên môn tháng 11"
                 className="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-xl px-3 py-2 text-sm text-slate-200 placeholder-slate-500 focus:outline-none"
               />
             </div>
@@ -629,9 +555,11 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({ room, onRoomChange, on
               className="w-full flex items-center justify-center gap-2 bg-gradient-to-r from-blue-600 to-emerald-600 hover:from-blue-500 hover:to-emerald-500 disabled:opacity-50 text-white text-sm font-bold px-4 py-2.5 rounded-xl shadow-lg shadow-blue-600/20 transition-all"
             >
               <Video className="w-4 h-4" />
-              <span>{isBusy ? 'Đang mở phòng...' : 'Tạo phòng và vào họp'}</span>
+              <span>{isBusy ? 'Đang đăng phòng...' : 'Đăng phòng họp'}</span>
             </button>
-            <p className="text-xs text-slate-500">Sau khi vào phòng, bấm "Sao chép link mời" để gửi cho người khác tham gia.</p>
+            <p className="text-xs text-slate-500">
+              Phòng sẽ hiện trong danh sách "Cuộc họp đang diễn ra"; bấm "Sao chép link mời" để gửi cho người khác.
+            </p>
           </form>
         ) : (
           <div className="glass-panel p-5 sm:p-6 space-y-4">
@@ -662,12 +590,12 @@ export const MeetingRoom: React.FC<MeetingRoomProps> = ({ room, onRoomChange, on
             <span>Tham gia phòng họp</span>
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-400 mb-1">Mã phòng hoặc link mời</label>
+            <label className="block text-xs font-medium text-slate-400 mb-1">Link mời, link Google Meet hoặc mã Meet</label>
             <input
               type="text"
               value={joinInput}
               onChange={(e) => setJoinInput(e.target.value)}
-              placeholder="longhoaso-hop-to-toan-ab12cd hoặc https://..."
+              placeholder="abc-defg-hij hoặc https://..."
               className="w-full bg-slate-950 border border-slate-800 focus:border-blue-500 rounded-xl px-3 py-2 text-sm text-slate-200 placeholder-slate-500 focus:outline-none"
             />
           </div>

@@ -912,7 +912,19 @@ export const storageService = {
     const { error } = await supabase
       .from('meetings')
       .insert({ id, title: title || null, created_by_name: createdByName || null });
-    if (error) throw error;
+    if (!error) return;
+    if (error.code !== '23505') throw error;
+    // The id is a Google Meet code, which a host may reuse (e.g. a recurring meeting
+    // link): reopen their own earlier row. RLS lets only its host update it, so a code
+    // someone else already posted updates nothing.
+    const now = new Date().toISOString();
+    const { data, error: updateError } = await supabase
+      .from('meetings')
+      .update({ title: title || null, created_by_name: createdByName || null, created_at: now, last_active_at: now, ended_at: null })
+      .eq('id', id)
+      .select('id');
+    if (updateError) throw updateError;
+    if (!data || data.length === 0) throw new Error('MEETING_TAKEN');
   },
 
   // Also how joining validates a room: false if it doesn't exist or was ended.

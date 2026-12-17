@@ -694,8 +694,9 @@ create policy "authenticated write exam_documents" on exam_documents for insert
 -- ============================================================================
 -- Online meetings ("Phòng Họp Online", 2026-11-02).
 -- ============================================================================
--- Calls themselves run on Jitsi; this table only tracks which rooms exist and
--- whether one is in progress, so the header can badge live meetings. Jitsi can't
+-- Calls themselves run on Google Meet (Jitsi until 2026-12-17; id is the Meet
+-- code, e.g. abc-defg-hij); this table only tracks which rooms exist and
+-- whether one is in progress, so the header can badge live meetings. Meet can't
 -- tell us when a call ends, so "in progress" means: not ended by its host and
 -- someone has had the room page open recently (the page heartbeats via
 -- touch_meeting). Creating a meeting requires an account; joining doesn't.

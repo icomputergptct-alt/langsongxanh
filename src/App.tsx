@@ -1274,7 +1274,7 @@ export default function App() {
         {/* TAB 7: SYSTEM CONTACT PAGE                                   */}
         {/* ============================================================ */}
         {/* ============================================================ */}
-        {/* TAB 6: ONLINE MEETING ROOM (Jitsi)                           */}
+        {/* TAB 6: ONLINE MEETING ROOM (Google Meet)                     */}
         {/* ============================================================ */}
         {activeTab === 'meeting' && (
           <MeetingRoom
